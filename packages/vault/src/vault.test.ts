@@ -143,6 +143,30 @@ describe("copies on two machines", () => {
     expect(Object.keys(ab.devices)).toHaveLength(2);
   });
 
+  test("two devices writing the same new name concurrently converge on one entry, not same-name duplicates", async () => {
+    const [laptop, phone] = [await testDevice(), await testDevice()];
+    const members = [laptop, phone];
+    // Both devices fully joined (each announced and holding a wrap: laptop joins, phone announces, laptop
+    // wraps the tier key to phone), then both synced to the same copy and wrote the new name before either
+    // saw the other's write.
+    const joined = await maintain(
+      await maintain(await maintain(EMPTY_VAULT, contextOf(laptop, members)), contextOf(phone, members)),
+      contextOf(laptop, members),
+    );
+    const onA = await writeEntry(joined, contextOf(laptop, members), SONIOX, fields("sk-1"));
+    const onB = await writeEntry(joined, contextOf(phone, members), SONIOX, fields("sk-2"));
+    const merged = mergeVaults(onA, onB, MESH);
+    expect(merged).toEqual(mergeVaults(onB, onA, MESH));
+    expect(Object.keys(merged.entries)).toHaveLength(1);
+
+    // Every device reads an open entry by name, and the next write rotates that one entry in place.
+    expect((await readEntry(merged, contextOf(phone, members), SONIOX)).kind).toBe("open");
+    const rotated = await writeEntry(merged, contextOf(laptop, members), SONIOX, fields("sk-3"));
+    expect(Object.keys(rotated.entries)).toHaveLength(1);
+    const after = await readEntry(rotated, contextOf(laptop, members), SONIOX);
+    expect(after.kind === "open" && after.rev).toBe(2);
+  });
+
   test("a malformed document reads as empty and a malformed item is dropped", () => {
     expect(parseVaultDoc("nope")).toEqual(EMPTY_VAULT);
     expect(parseVaultDoc({ v: 1, devices: { x: { body: 1 } }, tiers: {}, wraps: {}, entries: { y: {} } })).toEqual(

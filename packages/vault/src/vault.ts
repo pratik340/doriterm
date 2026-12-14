@@ -1,4 +1,5 @@
 import { bytesToHex } from "@noble/hashes/utils.js";
+import { sha256 } from "@noble/hashes/sha2.js";
 import {
   type Envelope,
   type EntryPayload,
@@ -62,7 +63,15 @@ export async function readEntry(doc: VaultDoc, ctx: VaultContext, name: string):
   return { kind: "open", id, rev, payload: match.payload };
 }
 
-const newEntryId = (): string => `${TIER}.${bytesToHex(crypto.getRandomValues(new Uint8Array(16)))}`;
+/**
+ * Derived from the entry name, so two devices writing the same new name concurrently contend on one entry
+ * instead of forking into same-name duplicates: both mint the same id, and whichever envelope the merge keeps
+ * (`newerEnvelope`, on rev then signature) leaves a single entry for `readEntry` to find. A random id here
+ * would let both writers pass the existence check against the same base copy and keep both entries forever,
+ * since the merge is a ciphertext union that cannot see payload names.
+ */
+const newEntryId = (name: string): string =>
+  `${TIER}.${bytesToHex(sha256(new TextEncoder().encode(name)).subarray(0, 16))}`;
 
 const withEntry = (doc: VaultDoc, tierId: string, envelope: Envelope): VaultDoc => ({
   ...doc,
@@ -81,7 +90,7 @@ export async function writeEntry(
     throw new TypeVaultError("denied", "the mesh vault is locked on this device");
   const existing = (await openAll(doc, tier, handle)).find((item) => item.payload.name === name);
   const at = ctx.now();
-  const id = existing?.envelope.id ?? newEntryId();
+  const id = existing?.envelope.id ?? newEntryId(name);
   const rev = (existing?.envelope.rev ?? 0) + 1;
   const created = existing?.payload.created ?? at;
   const payload: EntryPayload = { v: 1, name: parseEntryName(name), fields, tags: [], created, rotated: at };
